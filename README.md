@@ -196,6 +196,12 @@ sha256sum -c SHA256SUMS
 
 启动 App 时跟踪器可以暂时不运行。卫星程序、App、跟踪器已在本机以及 Ubuntu 20.04 容器桥接网络上完成两目标联调；离线包在无开发库的 Ubuntu 20.04 基础镜像中启动成功。真实两台主机的网口、防火墙、带宽与帧率仍需按目标设备验证。`standalone_udp/README.md` 在本地提供更详细的部署步骤；根据本仓库的 Git 忽略规则，非根目录 Markdown 文档不会进入提交。
 
+### 可选的星上 CUDA 渲染实验版
+
+`standalone_udp/cuda_renderer/` 提供独立的 CUDA 双目渲染器，不替换上述已验证的 CPU 离线包。它沿用 SUD1/SCT1 UDP 接口和原 App，运行时仅依赖基础 C/C++ 库、Linux socket、CUDA Runtime 与目标机 GPU 驱动；纹理在打包时由 Python 标准库转为 PPM，星上不需要 Python、Eigen、libpng、zlib、ROS 或 TensorRT。`cuda` 模式把投影、三角面光栅化、深度竞争和着色放在 GPU 上；`cpu-heartbeat` 模式由 CPU 实际渲染，并在 GPU 上持续运行真实计算 kernel，日志明确标明后备模式。
+
+按 `standalone_udp/cuda_renderer/DEPLOY_CUDA.txt` 分别在 Ubuntu 20.04 x86_64 + RTX 3060 + CUDA 12.2 上编译 `sm_86`，以及在确认智凯100提供兼容 CUDA 10.2 工具链和计算架构后，在 openEuler aarch64 目标机重新编译。必须先运行 `--probe` 和 `--self-test-gpu`，再进行持续双目 UDP 联调。当前开发主机仅完成 CUDA 12.8 编译、CPU 图像及 Python 接收协议验证；因驱动环境报错，GPU 出帧和智凯100平台均尚未通过实机验证。x86_64 构建物不能直接复制到 aarch64 目标机。
+
 ## 自适应滤波参数与行为
 
 两个跟踪节点使用同一套 YAML 参数，默认值对齐 `run_demo_adaptive_filter.py` 的当前参数。`filter_fps` 为时间戳不可用时的回退帧率；正常运行时按相邻左图时间戳求 `dt`。`filter_q_pos/q_rot/q_vel/q_omega` 为 12 维状态预测噪声；`filter_sigma_pos_obs/sigma_rot_obs` 为观测标准差；`filter_sigma_pos_motion/sigma_rot_motion` 控制残差到质量分数的衰减；`filter_min_quality` 限制质量下界；`filter_gate_threshold` 是马氏距离平方门限；`filter_reject_cov_increase` 是拒绝观测时增加的协方差。`filter_enable_gating` 与 `filter_enable_adaptive_R` 可分别关闭门控和质量驱动的观测噪声调整。

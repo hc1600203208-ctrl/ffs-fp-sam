@@ -1,0 +1,88 @@
+# 星上 CUDA 双目渲染程序：三阶段实现与部署
+
+本目录是新实现，原有 `standalone_udp/src/satellite_renderer_udp.cpp`、ROS 节点和地面 App 均未替换。新程序保持原有星地 `SUD1/SCT1` UDP 接口：卫星监听 `0.0.0.0:<port>`，收到控制命令后回 ACK，按命令中的物体顺序、位姿和运动参数输出双目 PNG 与同帧 7 元位姿真值。对端仍可使用现有 UDP App。星上运行时仅用 C/C++ 标准运行库、Linux socket 和 CUDA Runtime/驱动，不链接 Eigen、libpng、zlib、ROS 或 TensorRT。
+
+## 实现架构
+
+- 启动时把 OBJ 顶点、纹理坐标、三角面与预转换的 PPM RGB 纹理加载到主机内存；CUDA 模式将数据一次传到显存。Python `prepare_assets.py` **只在制作部署包时运行**，用标准库把原 PNG 纹理转换为 PPM，星上不运行 Python。
+- 每帧根据各物体独立的 XYZRPY 正弦运动参数得到位姿；采用 `Rz(yaw) Ry(pitch) Rx(roll)` 旋转顺序，用包内标定投影左右相机。CUDA 模式用投影、三角形光栅化、深度竞争、透视校正纹理采样与着色 kernel 生成 RGB。
+- 程序内置小型 PNG 编码器，使用固定 Huffman DEFLATE；图像仍是普通 RGB PNG，无需 libpng/zlib。双目图为一张左图在左、右图在右的 PNG。相同帧号与纳秒时间戳用于 PNG 和真值。
+- `cpu-heartbeat` 模式用同一投影/着色规则在 CPU 上渲染图像，同时在独立线程连续运行真实 CUDA 计算 kernel，保持 GPU 被实际使用；日志明确标注该模式。它是第三阶段的保底实现，不能把它的图像解释为 GPU 渲染结果。
+
+GPU 显存使用、CUDA 内核成功执行和外部监测显示是不同验证项。`--probe` 确认 CUDA kernel 实际运行；外部监测工具还需支持目标驱动并按合适采样周期观测。程序不会伪造监测数据。
+
+## 第一阶段：Ubuntu 20.04 x86_64 + RTX 3060 + CUDA 12.2
+
+在**这台笔记本本机**安装与 CUDA 12.2 兼容的 NVIDIA 驱动和 CUDA Toolkit 12.2。确认 `nvidia-smi`、`/usr/local/cuda-12.2/bin/nvcc --version` 正常；RTX 3060 的 CUDA compute capability 为 **8.6**，故编译目标 `sm_86`。构建工具需要 g++、Python 3 和 nvcc；这些是构建期工具，目标程序不使用 Python。
+
+从现有 CPU 星上部署包或构建目录取出 `assets/`，其中应有 `calibration.txt`、`meshes/0/` 等。下例在仓库根目录执行，`ASSETS` 改为实际绝对路径：
+
+```bash
+ASSETS=/path/to/existing/satellite_bundle/assets
+CUDA_HOME=/usr/local/cuda-12.2 \
+  ./standalone_udp/cuda_renderer/build.sh \
+  "$ASSETS" ./standalone_udp/cuda_renderer/dist/laptop_sm86 86
+
+cd standalone_udp/cuda_renderer/dist/laptop_sm86
+sha256sum -c SHA256SUMS
+./bin/satellite_renderer_cuda --probe
+./bin/satellite_renderer_cuda --self-test-cpu assets meshes/0/textured_mesh.obj /tmp/cuda_renderer_check.png
+./bin/satellite_renderer_cuda --self-test-gpu assets meshes/0/textured_mesh.obj /tmp/cuda_renderer_gpu_check.png
+./run_satellite_cuda.sh 50000 cuda
+```
+
+`--probe` 应打印 `CUDA probe OK` 和 `compute capability 8.6`；此命令会真实执行 CUDA kernel。`--self-test-cpu` 只测试资产解析和 PNG 编码；`--self-test-gpu` 还会用真实网格和纹理执行完整 CUDA 渲染并输出双目 PNG。正式启动后的日志应有 `backend=cuda`；收到配置/启动命令后出现 `configured ... triangles`、`control ... status=0 ok` 和 `frame ... transmitted backend=cuda`。验证时还应检查接收端可持续解码双目图、两个物体的纹理和真值。停止旧的 CPU 卫星渲染器后再启动本程序；两个程序不能同时占用 UDP 50000。
+
+`build.sh` 使用静态 CUDA Runtime 链接，运行时仍依赖目标机安装的兼容 NVIDIA 驱动及基础 C/C++ 动态库。包内的 `SHA256SUMS` 只校验文件内容，不证明跨发行版 ABI 兼容，因此应在 Ubuntu 20.04 笔记本上编译和验收，不直接使用其他系统编出的二进制。启动端口可改为任意空闲 UDP 端口；本机 IP 由操作系统网口配置决定，未写死在程序中。
+
+## 第二阶段：openEuler aarch64 + 智凯100 GPU + CUDA 10.2
+
+这套源码使用 **CUDA Runtime API** 和 `nvcc -std=c++14`，没有使用 CUDA 12 特有的运行时接口。第二阶段需在目标板或与目标板完全匹配的 SDK/sysroot 上**重新编译**；第一阶段 x86_64 二进制和原 CPU openEuler 部署包均不可直接用于 GPU 版本。必须先从硬件供应方核实以下事实：
+
+1. 智凯100是否提供与 NVIDIA CUDA Runtime 10.2 兼容的驱动、`nvcc`、CUDA 头文件和库；仅声称“支持 CUDA”不足以证明能执行本程序的 kernel。
+2. 设备的 CUDA compute capability 或供应方指定的 `nvcc -arch` 目标。**不要猜测 `sm_75` 或复制 RTX 3060 的 `sm_86`**；CUDA 10.2 的标准 `nvcc` 不支持 `sm_86`。
+3. openEuler 22.03 SP3 的主机 C++ 编译器与该 CUDA 10.2 工具链是否兼容。若不兼容，应使用供应方支持的编译器并通过 `CUDA_HOST_CXX` 指定；不要仅用 `--allow-unsupported-compiler` 绕过检查来发布包。
+4. GPU 驱动、运行时和目标系统的离线安装方法。运行时包仍需目标机的 GPU 驱动，不能只复制本程序二进制。
+
+条件满足后，在**真实 aarch64 目标机或经供应方验证的交叉编译环境**中准备 `assets/` 并编译，下面的 `<SM>` 必须替换成供应方确认的数值：
+
+```bash
+uname -m                         # 应为 aarch64
+cat /etc/os-release              # 核对 openEuler 版本
+CUDA_HOME=/path/to/cuda-10.2
+CUDA_HOST_CXX=/path/to/supported/g++   # nvcc 默认编译器兼容时可不设置
+export CUDA_HOME CUDA_HOST_CXX
+./standalone_udp/cuda_renderer/build.sh \
+  /path/to/existing/assets /opt/satellite_cuda_bundle <SM>
+cd /opt/satellite_cuda_bundle
+sha256sum -c SHA256SUMS
+./bin/satellite_renderer_cuda --probe
+./bin/satellite_renderer_cuda --self-test-gpu assets meshes/0/textured_mesh.obj /tmp/cuda_renderer_gpu_check.png
+./run_satellite_cuda.sh 50000 cuda
+```
+
+只有在目标机 `--probe`、配置 ACK、连续双目 PNG/真值、长时间 GPU 出帧和监测工具均通过后，才能称此阶段已完成。当前代码库没有智凯100的 SDK、驱动、compute capability 和目标机器实测结果，因此本阶段提供可移植源码与构建入口，**尚未生成或认证智凯100 GPU 部署包**。
+
+## 第三阶段：CPU 渲染 + 真实 GPU 活动
+
+使用同一个二进制和资产包，将启动模式改为 `cpu-heartbeat`：
+
+```bash
+./bin/satellite_renderer_cuda --probe
+./run_satellite_cuda.sh 50000 cpu-heartbeat
+```
+
+CPU 负责真实双目投影、光栅化与编码；独立线程持续在 GPU 上运行整数计算 kernel。程序会显示 `backend=cpu+gpu-heartbeat`，外部可检查 GPU 设备进程、显存和计算活动。此模式仍要求 GPU、兼容驱动和 CUDA Runtime 能正常工作；若 `--probe` 失败，保底版本也不能满足“调起 GPU”的要求。CPU 出帧速度可能显著低于 CUDA 模式，需按真实网格和目标 CPU 验收。此模式不应被当作 GPU 渲染性能或精度证明。
+
+## 运行接口与限制
+
+```text
+run_satellite_cuda.sh [udp_port=50000] [cuda|cpu-heartbeat]
+satellite_renderer_cuda --probe
+satellite_renderer_cuda --self-test-cpu <assets_dir> <relative_obj_path> <output.png>
+satellite_renderer_cuda --self-test-gpu <assets_dir> <relative_obj_path> <output.png>
+```
+
+程序监听所有本机 IPv4 地址；将 ACK、图像和真值发送到最后一条成功控制命令的来源 IP/端口。需要由系统管理员配置星上网卡地址并放行双向 UDP。控制协议与现有 App 相同：先 STOP，再 CONFIGURE，最后 START；配置中的标定和 OBJ 路径必须与包内文件一致。重新配置物体、网格或标定时，先停止渲染再发配置。错误日志 `status=1` 表示配置拒绝，`render error:` 表示渲染停止。
+
+当前内置 PNG 编码器支持输出标准 8-bit RGB PNG；构建期纹理转换器支持非交错 RGB8/RGBA8 PNG。其他纹理格式应先转换。SUD1 单条消息上限 8 MiB；程序在配置阶段拒绝可能超过上限的图像尺寸。UDP 图像分片丢失时不会重传，需通过链路带宽和接收端缓冲控制丢包。CUDA 三角形光栅化以内核并行执行，但 25 万面级网格的目标帧率和设备占用率必须在目标 GPU 上实测。
