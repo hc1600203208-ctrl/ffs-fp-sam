@@ -200,7 +200,7 @@ sha256sum -c SHA256SUMS
 
 `standalone_udp/cuda_renderer/` 提供独立的 CUDA 双目渲染器，不替换上述已验证的 CPU 离线包。它沿用 SUD1/SCT1 UDP 接口和原 App，运行时仅依赖基础 C/C++ 库、Linux socket、CUDA Runtime 与目标机 GPU 驱动；纹理在打包时由 Python 标准库转为 PPM，星上不需要 Python、Eigen、libpng、zlib、ROS 或 TensorRT。`cuda` 模式把投影、三角面光栅化、深度竞争和着色放在 GPU 上；`cpu-heartbeat` 模式由 CPU 实际渲染，并在 GPU 上持续运行真实计算 kernel，日志明确标明后备模式。
 
-按 `standalone_udp/cuda_renderer/DEPLOY_CUDA.txt` 分别在 Ubuntu 20.04 x86_64 + RTX 3060 + CUDA 12.2 上编译 `sm_86`，以及在确认智凯100提供兼容 CUDA 10.2 工具链和计算架构后，在 openEuler aarch64 目标机重新编译。必须先运行 `--probe` 和 `--self-test-gpu`，再进行持续双目 UDP 联调。当前开发主机仅完成 CUDA 12.8 编译、CPU 图像及 Python 接收协议验证；因驱动环境报错，GPU 出帧和智凯100平台均尚未通过实机验证。x86_64 构建物不能直接复制到 aarch64 目标机。
+按 `standalone_udp/cuda_renderer/DEPLOY_CUDA.txt` 分别在 Ubuntu 20.04 x86_64 + RTX 3060 + CUDA 12.2 上编译 `sm_86`，以及在确认智凯100提供兼容 CUDA 10.2 工具链和计算架构后，在 openEuler aarch64 目标机重新编译。必须先运行 `--probe` 和 `--self-test-gpu`，再进行持续双目 UDP 联调。2026-12-14 当前开发主机修复驱动后，以 RTX 5060 Ti、CUDA 12.8、`sm_120` 编译并通过 GPU 探针、真实网格 GPU 出图、双目标动态 UDP 连续 100 帧及 CPU 保底模式 GPU 活动监测；指定的 RTX 3060 笔记本和智凯100平台仍待各自实机验证。智凯100目前已知使用天数智芯 4.1.3 驱动和 CUDA 10.2，仍需确认目标编译器与架构参数。x86_64 构建物不能直接复制到 aarch64 目标机。
 
 ## 自适应滤波参数与行为
 

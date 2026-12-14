@@ -11,6 +11,10 @@
 
 GPU 显存使用、CUDA 内核成功执行和外部监测显示是不同验证项。`--probe` 确认 CUDA kernel 实际运行；外部监测工具还需支持目标驱动并按合适采样周期观测。程序不会伪造监测数据。
 
+## 已完成的开发机验证（2026-12-14）
+
+当前开发主机是 Ubuntu 24.04 x86_64、RTX 5060 Ti（计算能力 12.0）、驱动 580.196.07、CUDA Toolkit 12.8。以 `sm_120` 在该主机重新编译后，`--probe` 成功执行 GPU kernel；`--self-test-gpu` 用 120033 个三角面生成 1280×480 双目 PNG。与 CPU 自检相比，两张图非黑像素数相同，只有 1 个像素的 1 个通道相差 1 个 8-bit 灰度级。本机 UDP 环回测试以两个物体共 255032 个三角面、640×480/眼、10 fps 和各自独立的运动参数，连续收到 100 帧可解码双目 PNG 与同帧真值，耗时 9.93 秒，图像和位姿随时间变化。`cpu-heartbeat` 模式也完成 4 帧双目标 UDP 测试；`nvidia-smi pmon` 在该模式运行期间测到该进程约 11–12% 的 SM 活动。这些是当前开发机的结果，不代表第一阶段 RTX 3060 笔记本或第二阶段智凯100的实机验收。
+
 ## 第一阶段：Ubuntu 20.04 x86_64 + RTX 3060 + CUDA 12.2
 
 在**这台笔记本本机**安装与 CUDA 12.2 兼容的 NVIDIA 驱动和 CUDA Toolkit 12.2。确认 `nvidia-smi`、`/usr/local/cuda-12.2/bin/nvcc --version` 正常；RTX 3060 的 CUDA compute capability 为 **8.6**，故编译目标 `sm_86`。构建工具需要 g++、Python 3 和 nvcc；这些是构建期工具，目标程序不使用 Python。
@@ -33,11 +37,20 @@ sha256sum -c SHA256SUMS
 
 `--probe` 应打印 `CUDA probe OK` 和 `compute capability 8.6`；此命令会真实执行 CUDA kernel。`--self-test-cpu` 只测试资产解析和 PNG 编码；`--self-test-gpu` 还会用真实网格和纹理执行完整 CUDA 渲染并输出双目 PNG。正式启动后的日志应有 `backend=cuda`；收到配置/启动命令后出现 `configured ... triangles`、`control ... status=0 ok` 和 `frame ... transmitted backend=cuda`。验证时还应检查接收端可持续解码双目图、两个物体的纹理和真值。停止旧的 CPU 卫星渲染器后再启动本程序；两个程序不能同时占用 UDP 50000。
 
-`build.sh` 使用静态 CUDA Runtime 链接，运行时仍依赖目标机安装的兼容 NVIDIA 驱动及基础 C/C++ 动态库。包内的 `SHA256SUMS` 只校验文件内容，不证明跨发行版 ABI 兼容，因此应在 Ubuntu 20.04 笔记本上编译和验收，不直接使用其他系统编出的二进制。启动端口可改为任意空闲 UDP 端口；本机 IP 由操作系统网口配置决定，未写死在程序中。
+在地面端的源码仓库根目录，可以用仅依赖 Python 标准库的测试脚本检验 UDP 控制、持续双目 PNG、同帧真值及逐帧变化：
+
+```bash
+python3 standalone_udp/cuda_renderer/verify_udp.py 192.168.50.2 50000 \
+  --frames 100 --fps 10 --require-contiguous
+```
+
+脚本会发送 STOP、CONFIGURE、START，并在结束时发送 STOP；默认使用 `meshes/0/textured_mesh.obj` 与 `meshes/1/textured_mesh.obj`。若目标包内路径不同，可重复使用 `--mesh <相对路径>` 指定对象，标定路径用 `--calibration` 指定。测试会暂时接管卫星渲染器的控制和图像接收端口，因此应在 App 停止控制该渲染器时执行。
+
+`build.sh` 使用静态 CUDA Runtime 链接，运行时仍依赖目标机安装的兼容 GPU 驱动及基础 C/C++ 动态库。包内的 `SHA256SUMS` 只校验文件内容，不证明跨发行版 ABI 兼容，因此应在 Ubuntu 20.04 笔记本上编译和验收，不直接使用其他系统编出的二进制。启动端口可改为任意空闲 UDP 端口；本机 IP 由操作系统网口配置决定，未写死在程序中。
 
 ## 第二阶段：openEuler aarch64 + 智凯100 GPU + CUDA 10.2
 
-这套源码使用 **CUDA Runtime API** 和 `nvcc -std=c++14`，没有使用 CUDA 12 特有的运行时接口。第二阶段需在目标板或与目标板完全匹配的 SDK/sysroot 上**重新编译**；第一阶段 x86_64 二进制和原 CPU openEuler 部署包均不可直接用于 GPU 版本。必须先从硬件供应方核实以下事实：
+用户提供的目标系统信息是天数智芯驱动 **4.1.3**、CUDA **10.2**。这套源码使用 **CUDA Runtime API** 和 `nvcc -std=c++14`，没有使用 CUDA 12 特有的运行时接口。第二阶段需在目标板或与目标板完全匹配的 SDK/sysroot 上**重新编译**；第一阶段 x86_64 二进制和原 CPU openEuler 部署包均不可直接用于 GPU 版本。驱动版本与 CUDA 版本仍不足以确定可编译的 GPU 架构或供应商编译器行为；必须先从硬件供应方核实以下事实：
 
 1. 智凯100是否提供与 NVIDIA CUDA Runtime 10.2 兼容的驱动、`nvcc`、CUDA 头文件和库；仅声称“支持 CUDA”不足以证明能执行本程序的 kernel。
 2. 设备的 CUDA compute capability 或供应方指定的 `nvcc -arch` 目标。**不要猜测 `sm_75` 或复制 RTX 3060 的 `sm_86`**；CUDA 10.2 的标准 `nvcc` 不支持 `sm_86`。
