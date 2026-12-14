@@ -48,33 +48,56 @@ python3 standalone_udp/cuda_renderer/verify_udp.py 192.168.50.2 50000 \
 
 `build.sh` 使用静态 CUDA Runtime 链接，运行时仍依赖目标机安装的兼容 GPU 驱动及基础 C/C++ 动态库。包内的 `SHA256SUMS` 只校验文件内容，不证明跨发行版 ABI 兼容，因此应在 Ubuntu 20.04 笔记本上编译和验收，不直接使用其他系统编出的二进制。启动端口可改为任意空闲 UDP 端口；本机 IP 由操作系统网口配置决定，未写死在程序中。
 
-## 第二阶段：openEuler aarch64 + 智凯100 GPU + CUDA 10.2
+## 第二阶段：CASTOS 宿主 + openEuler aarch64 镜像 + 智凯100 GPU
 
-用户提供的目标系统信息是天数智芯驱动 **4.1.3**、CUDA **10.2**。这套源码使用 **CUDA Runtime API** 和 `nvcc -std=c++14`，没有使用 CUDA 12 特有的运行时接口。第二阶段需在目标板或与目标板完全匹配的 SDK/sysroot 上**重新编译**；第一阶段 x86_64 二进制和原 CPU openEuler 部署包均不可直接用于 GPU 版本。驱动版本与 CUDA 版本仍不足以确定可编译的 GPU 架构或供应商编译器行为；必须先从硬件供应方核实以下事实：
+现场照片显示宿主系统是 **CASTOS 1.0.0 / aarch64**，CPU 为飞腾 FTC663，GPU 工具 `ixsmi` 报 **MRC-V100-0x18、32 GiB、CoreX/IX-ML 4.1.3、CUDA 10.2**。宿主的 `nvcc` 位于 `/usr/local/corex-4.1.3/bin/nvcc`，报告版本 10.2.89；照片中没有给出可用的 GPU 编译架构。**渲染程序的构建与运行目标是 openEuler 22.03 LTS SP3 的 aarch64 容器，不是 CASTOS 用户空间。** 宿主只提供 GPU 内核驱动、设备节点和 CoreX SDK；容器内的编译器、基础 C/C++ 库及 glibc 必须与 openEuler 环境兼容。
 
-1. 智凯100是否提供与 NVIDIA CUDA Runtime 10.2 兼容的驱动、`nvcc`、CUDA 头文件和库；仅声称“支持 CUDA”不足以证明能执行本程序的 kernel。
-2. 设备的 CUDA compute capability 或供应方指定的 `nvcc -arch` 目标。**不要猜测 `sm_75` 或复制 RTX 3060 的 `sm_86`**；CUDA 10.2 的标准 `nvcc` 不支持 `sm_86`。
-3. openEuler 22.03 SP3 的主机 C++ 编译器与该 CUDA 10.2 工具链是否兼容。若不兼容，应使用供应方支持的编译器并通过 `CUDA_HOST_CXX` 指定；不要仅用 `--allow-unsupported-compiler` 绕过检查来发布包。
-4. GPU 驱动、运行时和目标系统的离线安装方法。运行时包仍需目标机的 GPU 驱动，不能只复制本程序二进制。
+照片中 `/usr/local/cuda-10.2/lib64/stubs/libcufft.so` 被 `file` 识别为 **x86-64**。这些 stub 不能作为 aarch64 容器的运行库，也不能通过修改 `LD_LIBRARY_PATH` 来冒充目标驱动库。离线包不复制 CUDA stubs 或供应商驱动库；目标宿主须预装经供应商许可的 CoreX 驱动/SDK，并把需要的 ARM64 运行库与 GPU 设备显式提供给 openEuler 容器。供应商库是否可在 openEuler glibc 2.34 下加载，必须以容器内 `ldd` 和 `--probe` 的实际结果判定。
 
-条件满足后，在**真实 aarch64 目标机或经供应方验证的交叉编译环境**中准备 `assets/` 并编译，下面的 `<SM>` 必须替换成供应方确认的数值：
+### 离线准备与镜像传输
+
+在当前源码仓库的构建机上，使用已有的 `assets/` 准备小型源码包、资产包以及可选的 openEuler ARM64 构建镜像。此构建镜像已包含 GCC 10.3.1、Python 3 和 glibc 2.34；它不包含 CoreX SDK。以下命令在仓库根目录执行：
 
 ```bash
-uname -m                         # 应为 aarch64
-cat /etc/os-release              # 核对 openEuler 版本
-CUDA_HOME=/path/to/cuda-10.2
-CUDA_HOST_CXX=/path/to/supported/g++   # nvcc 默认编译器兼容时可不设置
-export CUDA_HOME CUDA_HOST_CXX
-./standalone_udp/cuda_renderer/build.sh \
-  /path/to/existing/assets /opt/satellite_cuda_bundle <SM>
-cd /opt/satellite_cuda_bundle
-sha256sum -c SHA256SUMS
-./bin/satellite_renderer_cuda --probe
-./bin/satellite_renderer_cuda --self-test-gpu assets meshes/0/textured_mesh.obj /tmp/cuda_renderer_gpu_check.png
-./run_satellite_cuda.sh 50000 cuda
+ASSETS=standalone_udp/dist/satellite_udp_openeuler22sp3_aarch64/assets
+./standalone_udp/cuda_renderer/make_corex_transfer.sh \
+  "$ASSETS" standalone_udp/cuda_renderer/dist/corex_transfer --include-image
 ```
 
-只有在目标机 `--probe`、配置 ACK、连续双目 PNG/真值、长时间 GPU 出帧和监测工具均通过后，才能称此阶段已完成。当前代码库没有智凯100的 SDK、驱动、compute capability 和目标机器实测结果，因此本阶段提供可移植源码与构建入口，**尚未生成或认证智凯100 GPU 部署包**。
+把 `corex_transfer/` 的所有文件离线复制到目标宿主。它包含 `satellite_cuda_source.tar.gz`、`satellite_cuda_assets.tar.gz`、`satellite_cuda_openeuler_builder_arm64.tar.gz` 和 `SHA256SUMS`；不包含模型引擎或 CoreX 专有驱动库。若目标宿主已有同名 ARM64 构建镜像，可省略 `--include-image`。在 CASTOS 宿主执行：
+
+```bash
+cd /path/to/corex_transfer
+sha256sum -c SHA256SUMS
+mkdir -p work && cd work
+tar -xzf ../satellite_cuda_source.tar.gz
+tar -xzf ../satellite_cuda_assets.tar.gz
+gzip -dc ../satellite_cuda_openeuler_builder_arm64.tar.gz | docker load
+```
+
+### 在目标宿主的 openEuler 容器中编译并验证
+
+下面的封装脚本在 CASTOS 宿主调用 Docker，把源码、资产和 `/usr/local/corex-4.1.3` 挂载到 **openEuler ARM64 容器**；编译器明确使用 CoreX 的 `nvcc`。首次尝试传入 `default`，让供应商编译器选择默认 GPU 目标，而不是猜测 NVIDIA 的 `sm_XX`。脚本在打包前检查产物为 AArch64 ELF，并在同一容器内执行真实 GPU kernel 探针和完整网格 GPU 出图；任一步失败就不生成 tar.gz。
+
+```bash
+./satellite_cuda_source/standalone_udp/cuda_renderer/build_corex_openeuler_container.sh \
+  "$PWD/assets" "$PWD/output" default
+```
+
+封装脚本的首次验证使用 `--privileged --network host` 以便快速检查 GPU 驱动与 UDP 链路。正式部署时应按天数智芯的容器说明改为具体 GPU 设备节点和所需库挂载。若 `default` 的编译或 `--probe` 失败，请从 CoreX 的 `examples/`、`nvcc --help` 或供应商文档确认目标架构，再使用脚本第三个参数传入已确认的数值；若需专用编译器标志，可在第三参数后继续传给封装脚本。失败的构建可能留下未完成的输出目录，重试前先删除该目录。`CUDA_CUDART=shared` 可在供应商不提供静态 CUDA Runtime 时尝试，但此时运行容器也必须能找到 ARM64 的共享运行库。不要只因 `nvcc --version` 显示 NVIDIA 字样就假设该卡具有 NVIDIA 的 compute capability。
+
+编译成功后，输出目录下的 `satellite_cuda_corex_openeuler22sp3_aarch64_default.tar.gz` 是**依赖目标宿主 CoreX 驱动/SDK 的应用包**。测试运行仍在 openEuler 容器中进行，使用与构建时相同的 GPU 设备和 CoreX 挂载：
+
+```bash
+docker run --rm -it --platform linux/arm64 --privileged --network host \
+  -v "$PWD/output/satellite_cuda_corex_openeuler22sp3_aarch64_default:/bundle:ro" \
+  -v /usr/local/corex-4.1.3:/usr/local/corex-4.1.3:ro \
+  -e LD_LIBRARY_PATH=/usr/local/corex-4.1.3/lib64 \
+  satellite-udp-builder:openeuler22sp3-aarch64 \
+  /bundle/run_satellite_cuda.sh 50000 cuda
+```
+
+由地面端按上节运行 `verify_udp.py <卫星IP> 50000 --frames 100 --require-contiguous`，再用宿主的 `ixsmi` 观察 GPU 进程、显存和利用率。只有容器内 `--probe`、GPU 自检出图、双目标连续 UDP PNG/真值与宿主 `ixsmi` 均通过，才能称第二阶段通过。当前仅依据照片确认了硬件、工具链路径和宿主/容器边界，**尚未在目标容器内编译或认证此包**。
 
 ## 第三阶段：CPU 渲染 + 真实 GPU 活动
 
