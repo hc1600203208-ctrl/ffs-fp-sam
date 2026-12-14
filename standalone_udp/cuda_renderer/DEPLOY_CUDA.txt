@@ -1,165 +1,88 @@
-# 星上 CUDA 双目渲染程序：三阶段实现与部署
+# 星上 CUDA 双目渲染：三阶段原生部署
 
-本目录是新实现，原有 `standalone_udp/src/satellite_renderer_udp.cpp`、ROS 节点和地面 App 均未替换。新程序保持原有星地 `SUD1/SCT1` UDP 接口：卫星监听 `0.0.0.0:<port>`，收到控制命令后回 ACK，按命令中的物体顺序、位姿和运动参数输出双目 PNG 与同帧 7 元位姿真值。对端仍可使用现有 UDP App。星上运行时仅用 C/C++ 标准运行库、Linux socket 和 CUDA Runtime/驱动，不链接 Eigen、libpng、zlib、ROS 或 TensorRT。
+本目录是原有 CPU 渲染器之外的新实现，沿用 SUD1/SCT1 UDP 协议、目标顺序、双目 PNG 与同帧 6D 位姿真值。地面 App 和跟踪器无需修改。程序监听本机所有 IPv4 地址，端口在启动时指定；卫星 IP 没有写进二进制。星上运行时不需要 ROS、TensorRT、Eigen、libpng、zlib 或 Python。
 
-## 实现架构
+## 平台与包的状态
 
-- 启动时把 OBJ 顶点、纹理坐标、三角面与预转换的 PPM RGB 纹理加载到主机内存；CUDA 模式将数据一次传到显存。Python `prepare_assets.py` **只在制作部署包时运行**，用标准库把原 PNG 纹理转换为 PPM，星上不运行 Python。
-- 每帧根据各物体独立的 XYZRPY 正弦运动参数得到位姿；采用 `Rz(yaw) Ry(pitch) Rx(roll)` 旋转顺序，用包内标定投影左右相机。CUDA 模式用投影、三角形光栅化、深度竞争、透视校正纹理采样与着色 kernel 生成 RGB。
-- 程序内置小型 PNG 编码器，使用固定 Huffman DEFLATE；图像仍是普通 RGB PNG，无需 libpng/zlib。双目图为一张左图在左、右图在右的 PNG。相同帧号与纳秒时间戳用于 PNG 和真值。
-- `cpu-heartbeat` 模式用同一投影/着色规则在 CPU 上渲染图像，同时在独立线程连续运行真实 CUDA 计算 kernel，保持 GPU 被实际使用；日志明确标注该模式。它是第三阶段的保底实现，不能把它的图像解释为 GPU 渲染结果。
+| 阶段 | 平台与后端 | 交付物 |
+| --- | --- | --- |
+| 1 | Ubuntu 20.04 x86_64、RTX 3060、CUDA 12.2、`cuda` | 已编译的 `sm_86` 原生运行包；目标 RTX 3060 实测仍需完成 |
+| 2 | openEuler 22.03 LTS SP3 ARM64、智凯100/CoreX 4.1.3、`cuda` | 离线源码构建包；须在目标机原生编译、运行 GPU 探针和出图自检 |
+| 3 | 同一 ARM64 系统，`cpu-heartbeat` | 独立的离线源码构建包；CPU 渲染双目图，同时真实运行 GPU 计算 kernel |
 
-GPU 显存使用、CUDA 内核成功执行和外部监测显示是不同验证项。`--probe` 确认 CUDA kernel 实际运行；外部监测工具还需支持目标驱动并按合适采样周期观测。程序不会伪造监测数据。
+CASTOS 是目标机的系统套壳，以实际兼容的 **openEuler 22.03 LTS SP3 ARM64 用户空间**为准。目标机上直接运行，无 Docker、容器镜像或 QEMU。目标照片只确认了 CoreX 驱动 4.1.3、CUDA 10.2 与 `/usr/local/corex-4.1.3/bin/nvcc`；没有确认编译架构。本机为 x86_64、RTX 5060 Ti、CUDA 12.8，没有 CoreX SDK，无法代替智凯100编译或验收第二、三阶段的可执行文件。不能把 x86_64 二进制改名当作 ARM64 包。
 
-## 已完成的开发机验证（2026-12-14）
+三个交付归档位于 `standalone_udp/cuda_renderer/dist/three_stage_native_20261214/`。每个目录都包含 `assets/`、`licenses/`、`DEPLOY.txt`、`MANIFEST.json` 和 `SHA256SUMS`。第一阶段运行包以及第二、三阶段在目标机完成构建后产生的运行包，还包含 `bin/`、`lib/` 和 `run_satellite.sh`。第二、三阶段当前交付的是 **buildkit**：增加 `source/`、`build_satellite.sh`、`finalize_native_cuda_bundle.py` 与 `MODE`，不含未经验证的假可执行文件。构建完成后，脚本在包内 `dist/` 生成上述标准运行包及其 tar.gz。
 
-当前开发主机是 Ubuntu 24.04 x86_64、RTX 5060 Ti（计算能力 12.0）、驱动 580.196.07、CUDA Toolkit 12.8。以 `sm_120` 在该主机重新编译后，`--probe` 成功执行 GPU kernel；`--self-test-gpu` 用 120033 个三角面生成 1280×480 双目 PNG。与 CPU 自检相比，两张图非黑像素数相同，只有 1 个像素的 1 个通道相差 1 个 8-bit 灰度级。本机 UDP 环回测试以两个物体共 255032 个三角面、640×480/眼、10 fps 和各自独立的运动参数，连续收到 100 帧可解码双目 PNG 与同帧真值，耗时 9.93 秒，图像和位姿随时间变化。`cpu-heartbeat` 模式也完成 4 帧双目标 UDP 测试；`nvidia-smi pmon` 在该模式运行期间测到该进程约 11–12% 的 SM 活动。这些是当前开发机的结果，不代表第一阶段 RTX 3060 笔记本或第二阶段智凯100的实机验收。
+## 重新制作本机交付包
 
-## 第一阶段：Ubuntu 20.04 x86_64 + RTX 3060 + CUDA 12.2
-
-在**这台笔记本本机**安装与 CUDA 12.2 兼容的 NVIDIA 驱动和 CUDA Toolkit 12.2。确认 `nvidia-smi`、`/usr/local/cuda-12.2/bin/nvcc --version` 正常；RTX 3060 的 CUDA compute capability 为 **8.6**，故编译目标 `sm_86`。构建工具需要 g++、Python 3 和 nvcc；这些是构建期工具，目标程序不使用 Python。
-
-从现有 CPU 星上部署包或构建目录取出 `assets/`，其中应有 `calibration.txt`、`meshes/0/` 等。下例在仓库根目录执行，`ASSETS` 改为实际绝对路径：
+第一阶段的 Ubuntu 20.04/CUDA 12.2 `sm_86` 二进制先前已经在 CUDA 12.2 构建环境中编译；该构建环境仅用于制作文件，部署与运行完全原生。三包生成命令在仓库根目录执行：
 
 ```bash
-ASSETS=/path/to/existing/satellite_bundle/assets
-CUDA_HOME=/usr/local/cuda-12.2 \
-  ./standalone_udp/cuda_renderer/build.sh \
-  "$ASSETS" ./standalone_udp/cuda_renderer/dist/laptop_sm86 86
-
-cd standalone_udp/cuda_renderer/dist/laptop_sm86
-sha256sum -c SHA256SUMS
-./bin/satellite_renderer_cuda --probe
-./bin/satellite_renderer_cuda --self-test-cpu assets meshes/0/textured_mesh.obj /tmp/cuda_renderer_check.png
-./bin/satellite_renderer_cuda --self-test-gpu assets meshes/0/textured_mesh.obj /tmp/cuda_renderer_gpu_check.png
-./run_satellite_cuda.sh 50000 cuda
-```
-
-`--probe` 应打印 `CUDA probe OK` 和 `compute capability 8.6`；此命令会真实执行 CUDA kernel。`--self-test-cpu` 只测试资产解析和 PNG 编码；`--self-test-gpu` 还会用真实网格和纹理执行完整 CUDA 渲染并输出双目 PNG。正式启动后的日志应有 `backend=cuda`；收到配置/启动命令后出现 `configured ... triangles`、`control ... status=0 ok` 和 `frame ... transmitted backend=cuda`。验证时还应检查接收端可持续解码双目图、两个物体的纹理和真值。停止旧的 CPU 卫星渲染器后再启动本程序；两个程序不能同时占用 UDP 50000。
-
-在地面端的源码仓库根目录，可以用仅依赖 Python 标准库的测试脚本检验 UDP 控制、持续双目 PNG、同帧真值及逐帧变化：
-
-```bash
-python3 standalone_udp/cuda_renderer/verify_udp.py 192.168.50.2 50000 \
-  --frames 100 --fps 10 --require-contiguous
-```
-
-脚本会发送 STOP、CONFIGURE、START，并在结束时发送 STOP；默认使用 `meshes/0/textured_mesh.obj` 与 `meshes/1/textured_mesh.obj`。若目标包内路径不同，可重复使用 `--mesh <相对路径>` 指定对象，标定路径用 `--calibration` 指定。测试会暂时接管卫星渲染器的控制和图像接收端口，因此应在 App 停止控制该渲染器时执行。
-
-`build.sh` 使用静态 CUDA Runtime 链接，运行时仍依赖目标机安装的兼容 GPU 驱动及基础 C/C++ 动态库。包内的 `SHA256SUMS` 只校验文件内容，不证明跨发行版 ABI 兼容，因此应在 Ubuntu 20.04 笔记本上编译和验收，不直接使用其他系统编出的二进制。启动端口可改为任意空闲 UDP 端口；本机 IP 由操作系统网口配置决定，未写死在程序中。
-
-## 第二阶段：CASTOS 宿主 + openEuler aarch64 镜像 + 智凯100 GPU
-
-现场照片显示宿主系统是 **CASTOS 1.0.0 / aarch64**，CPU 为飞腾 FTC663，GPU 工具 `ixsmi` 报 **MRC-V100-0x18、32 GiB、CoreX/IX-ML 4.1.3、CUDA 10.2**。宿主的 `nvcc` 位于 `/usr/local/corex-4.1.3/bin/nvcc`，报告版本 10.2.89；照片中没有给出可用的 GPU 编译架构。**渲染程序的构建与运行目标是 openEuler 22.03 LTS SP3 的 aarch64 容器，不是 CASTOS 用户空间。** 宿主只提供 GPU 内核驱动、设备节点和 CoreX SDK；容器内的编译器、基础 C/C++ 库及 glibc 必须与 openEuler 环境兼容。
-
-照片中 `/usr/local/cuda-10.2/lib64/stubs/libcufft.so` 被 `file` 识别为 **x86-64**。这些 stub 不能作为 aarch64 容器的运行库，也不能通过修改 `LD_LIBRARY_PATH` 来冒充目标驱动库。离线包不复制 CUDA stubs 或供应商驱动库；目标宿主须预装经供应商许可的 CoreX 驱动/SDK，并把需要的 ARM64 运行库与 GPU 设备显式提供给 openEuler 容器。供应商库是否可在 openEuler glibc 2.34 下加载，必须以容器内 `ldd` 和 `--probe` 的实际结果判定。
-
-### 离线准备与镜像传输
-
-在当前源码仓库的构建机上，使用已有的 `assets/` 准备小型源码包、资产包以及可选的 openEuler ARM64 构建镜像。此构建镜像已包含 GCC 10.3.1、Python 3 和 glibc 2.34；它不包含 CoreX SDK。以下命令在仓库根目录执行：
-
-```bash
-ASSETS=standalone_udp/dist/satellite_udp_openeuler22sp3_aarch64/assets
-./standalone_udp/cuda_renderer/make_corex_transfer.sh \
-  "$ASSETS" standalone_udp/cuda_renderer/dist/corex_transfer --include-image
-```
-
-把 `corex_transfer/` 的所有文件离线复制到目标宿主。它包含 `satellite_cuda_source.tar.gz`、`satellite_cuda_assets.tar.gz`、`satellite_cuda_openeuler_builder_arm64.tar.gz` 和 `SHA256SUMS`；不包含模型引擎或 CoreX 专有驱动库。若目标宿主已有同名 ARM64 构建镜像，可省略 `--include-image`。在 CASTOS 宿主执行：
-
-```bash
-cd /path/to/corex_transfer
-sha256sum -c SHA256SUMS
-mkdir -p work && cd work
-tar -xzf ../satellite_cuda_source.tar.gz
-tar -xzf ../satellite_cuda_assets.tar.gz
-gzip -dc ../satellite_cuda_openeuler_builder_arm64.tar.gz | docker load
-```
-
-### 在目标宿主的 openEuler 容器中编译并验证
-
-下面的封装脚本在 CASTOS 宿主调用 Docker，把源码、资产和 `/usr/local/corex-4.1.3` 挂载到 **openEuler ARM64 容器**；编译器明确使用 CoreX 的 `nvcc`。首次尝试传入 `default`，让供应商编译器选择默认 GPU 目标，而不是猜测 NVIDIA 的 `sm_XX`。脚本在打包前检查产物为 AArch64 ELF，并在同一容器内执行真实 GPU kernel 探针和完整网格 GPU 出图；任一步失败就不生成 tar.gz。
-
-```bash
-./satellite_cuda_source/standalone_udp/cuda_renderer/build_corex_openeuler_container.sh \
-  "$PWD/assets" "$PWD/output" default
-```
-
-封装脚本的首次验证使用 `--privileged --network host` 以便快速检查 GPU 驱动与 UDP 链路。正式部署时应按天数智芯的容器说明改为具体 GPU 设备节点和所需库挂载。若 `default` 的编译或 `--probe` 失败，请从 CoreX 的 `examples/`、`nvcc --help` 或供应商文档确认目标架构，再使用脚本第三个参数传入已确认的数值；若需专用编译器标志，可在第三参数后继续传给封装脚本。失败的构建可能留下未完成的输出目录，重试前先删除该目录。`CUDA_CUDART=shared` 可在供应商不提供静态 CUDA Runtime 时尝试，但此时运行容器也必须能找到 ARM64 的共享运行库。不要只因 `nvcc --version` 显示 NVIDIA 字样就假设该卡具有 NVIDIA 的 compute capability。
-
-编译成功后，输出目录下的 `satellite_cuda_corex_openeuler22sp3_aarch64_default.tar.gz` 是**依赖目标宿主 CoreX 驱动/SDK 的应用包**。测试运行仍在 openEuler 容器中进行，使用与构建时相同的 GPU 设备和 CoreX 挂载：
-
-```bash
-docker run --rm -it --platform linux/arm64 --privileged --network host \
-  -v "$PWD/output/satellite_cuda_corex_openeuler22sp3_aarch64_default:/bundle:ro" \
-  -v /usr/local/corex-4.1.3:/usr/local/corex-4.1.3:ro \
-  -e LD_LIBRARY_PATH=/usr/local/corex-4.1.3/lib64 \
-  satellite-udp-builder:openeuler22sp3-aarch64 \
-  /bundle/run_satellite_cuda.sh 50000 cuda
-```
-
-由地面端按上节运行 `verify_udp.py <卫星IP> 50000 --frames 100 --require-contiguous`，再用宿主的 `ixsmi` 观察 GPU 进程、显存和利用率。只有容器内 `--probe`、GPU 自检出图、双目标连续 UDP PNG/真值与宿主 `ixsmi` 均通过，才能称第二阶段通过。当前仅依据照片确认了硬件、工具链路径和宿主/容器边界，**尚未在目标容器内编译或认证此包**。
-
-## 第三阶段：CPU 渲染 + 真实 GPU 活动
-
-使用同一个二进制和资产包，将启动模式改为 `cpu-heartbeat`：
-
-```bash
-./bin/satellite_renderer_cuda --probe
-./run_satellite_cuda.sh 50000 cpu-heartbeat
-```
-
-CPU 负责真实双目投影、光栅化与编码；独立线程持续在 GPU 上运行整数计算 kernel。程序会显示 `backend=cpu+gpu-heartbeat`，外部可检查 GPU 设备进程、显存和计算活动。此模式仍要求 GPU、兼容驱动和 CUDA Runtime 能正常工作；若 `--probe` 失败，保底版本也不能满足“调起 GPU”的要求。CPU 出帧速度可能显著低于 CUDA 模式，需按真实网格和目标 CPU 验收。此模式不应被当作 GPU 渲染性能或精度证明。
-
-## 运行接口与限制
-
-### 三阶段新部署包与完整启动流程
-
-在仓库根目录，用同一份标定和 OBJ/纹理资产一次生成三个相互独立的包：
-
-```bash
-ASSETS="$PWD/standalone_udp/dist/satellite_udp_openeuler22sp3_aarch64/assets"
-./standalone_udp/cuda_renderer/make_three_stage_packages.sh "$ASSETS" \
-  "$PWD/standalone_udp/cuda_renderer/dist/three_stage_20261214"
-cd standalone_udp/cuda_renderer/dist/three_stage_20261214
+python3 standalone_udp/cuda_renderer/make_three_stage_native_packages.py \
+  --stage1-source standalone_udp/cuda_renderer/dist/three_stage_20261214/stage1_ubuntu20_cuda122_sm86 \
+  --ubuntu-licenses standalone_udp/dist/satellite_udp_ubuntu20_x86_64/licenses \
+  --cuda-copyright /tmp/cuda-cudart-dev-12-2.copyright \
+  --output standalone_udp/cuda_renderer/dist/three_stage_native_20261214
+cd standalone_udp/cuda_renderer/dist/three_stage_native_20261214
 sha256sum -c SHA256SUMS
 ```
 
-三个 tar.gz 的用途如下。`stage1_ubuntu20_cuda122_sm86.tar.gz` 包含在 Ubuntu 20.04/CUDA 12.2 容器编译的 x86_64 `sm_86` 可执行程序、资产和基础运行库；NVIDIA 驱动由 RTX 3060 笔记本提供。`stage2_corex_gpu.tar.gz` 与 `stage3_corex_cpu_gpu.tar.gz` 是分别选择 CUDA 实际渲染和 CPU 实际渲染加 GPU 计算的 **openEuler ARM64 离线构建包**。后两者包含 ARM64 openEuler 构建镜像、源码、标定和纹理网格，但当前构建机没有目标 CoreX SDK/GPU，不能预先生成经验证的目标可执行程序；目标宿主须提供 CoreX 4.1.3 驱动、SDK 和容器 GPU 访问。
+CUDA 12.2 的版权文本取自构建环境的 `cuda-cudart-dev-12-2` 包；若在新机器上重新制作，须先从合法安装的 CUDA 12.2 包提供同一文件。资产已在构建机转换为 PPM，目标机运行时不需要 PNG/PPM 转换工具。改变目标网格、纹理或标定时，需从新的资产重新生成对应包。
 
-第一阶段，在 Ubuntu 20.04 x86_64 + RTX 3060 笔记本上解包并运行：
+## 阶段 1：RTX 3060 原生运行
 
-```bash
-tar -xzf stage1_ubuntu20_cuda122_sm86.tar.gz
-cd stage1_ubuntu20_cuda122_sm86
-sha256sum -c SHA256SUMS
-./run_satellite_cuda.sh --probe
-./run_satellite_cuda.sh --self-test-gpu assets meshes/0/textured_mesh.obj /tmp/stage1_gpu.png
-./run_satellite_cuda.sh 50000 cuda
-```
-
-第一阶段的启动脚本使用包内 Ubuntu 20.04 基础运行库；目标机仍必须安装兼容 CUDA 12.2 的 NVIDIA 驱动。RTX 3060 的运行结果尚未在该笔记本上实测。
-
-第二阶段或第三阶段，在 CASTOS **宿主**上只做解包与启动 Docker；**实际构建和运行均在包内 openEuler 22.03 LTS SP3 ARM64 容器**：
+将 `satellite_cuda_stage1_ubuntu20_x86_64.tar.gz` 拷到 Ubuntu 20.04 x86_64 的 RTX 3060 主机，先确认驱动与 GPU 正常，再执行：
 
 ```bash
-tar -xzf stage2_corex_gpu.tar.gz   # 第三阶段改为 stage3_corex_cpu_gpu.tar.gz
-cd stage2_corex_gpu                # 第三阶段改为 stage3_corex_cpu_gpu
+tar -xzf satellite_cuda_stage1_ubuntu20_x86_64.tar.gz
+cd satellite_cuda_stage1_ubuntu20_x86_64
 sha256sum -c SHA256SUMS
-./stage_target.sh build default    # 导入 openEuler 镜像、编译、执行 GPU 探针和网格自检
-./stage_target.sh run 50000        # 后台类型由包内 MODE 决定
+./run_satellite.sh --probe
+./run_satellite.sh --self-test-gpu assets meshes/0/textured_mesh.obj /tmp/satellite_gpu.png
+./run_satellite.sh 50000
 ```
 
-若供应商要求特定 GPU 架构或编译标志，可在 `build` 后传架构和附加 `nvcc` 参数。`default` 表示不指定 NVIDIA `sm_XX`，由 CoreX 编译器选择。`build` 成功后在 `work/output/` 生成该目标机的应用 tar.gz；`run` 再次校验并执行 GPU 探针。第二阶段日志应为 `backend=cuda`，第三阶段应为 `backend=cpu+gpu-heartbeat`。第三阶段仍必须通过真实 GPU 探针；若 CoreX 无法运行 kernel，此模式也不能满足 GPU 活动要求。`stage_target.sh` 首次验证采用 `--privileged --network host`；最终生产部署应根据 GPU 厂商说明收敛设备和库挂载。
+`run_satellite.sh` 使用包内 Ubuntu 20.04 动态加载器和基础 C/C++ 库。GPU 驱动由目标主机提供。构建机 RTX 5060 Ti 已通过 `--probe`、120033 三角面 GPU 出图和连续 30 帧双目标 UDP 测试；这不是 RTX 3060 的实机验收。
 
-地面端流程不变：保持原有地面 YAML、模型 engine 和 App/跟踪器程序；在地面主机依次执行 `./standalone_udp/scripts/start_ground_app.sh "$CONFIG" <卫星IP> 50000`、在 App 配置并启动星上渲染，然后执行 `./standalone_udp/scripts/start_ground_tracker.sh "$CONFIG"`。星上端口变化时同步修改 App 最后一个参数。卫星程序监听所有本机 IPv4 地址，IP 由宿主网卡和 App 指定，没有写死。检查 ACK、左图、真值、跟踪结果，并用 `ixsmi`（CoreX）或 `nvidia-smi`（RTX 3060）观察 GPU。旧星上 CPU 渲染器与新程序不可同时占用 UDP 50000。
+## 阶段 2、3：智凯100/openEuler ARM64 原生构建与运行
 
-```text
-run_satellite_cuda.sh [udp_port=50000] [cuda|cpu-heartbeat]
-satellite_renderer_cuda --probe
-satellite_renderer_cuda --self-test-cpu <assets_dir> <relative_obj_path> <output.png>
-satellite_renderer_cuda --self-test-gpu <assets_dir> <relative_obj_path> <output.png>
+把相应的 `*_buildkit.tar.gz` 复制到目标 ARM64 主机，原生解压。目标机需已安装 CoreX 4.1.3 驱动和 SDK、C++ 编译器、Python 3.9 或更新版本、binutils/readelf、ldd、rpm、tar；构建时无需联网。第二阶段和第三阶段分别解压到不同目录，不共用输出：
+
+```bash
+tar -xzf satellite_cuda_stage2_openeuler22sp3_aarch64_buildkit.tar.gz
+cd satellite_cuda_stage2_openeuler22sp3_aarch64_buildkit
+uname -m
+getconf GNU_LIBC_VERSION
+sha256sum -c SHA256SUMS
+./build_satellite.sh default
 ```
 
-程序监听所有本机 IPv4 地址；将 ACK、图像和真值发送到最后一条成功控制命令的来源 IP/端口。需要由系统管理员配置星上网卡地址并放行双向 UDP。控制协议与现有 App 相同：先 STOP，再 CONFIGURE，最后 START；配置中的标定和 OBJ 路径必须与包内文件一致。重新配置物体、网格或标定时，先停止渲染再发配置。错误日志 `status=1` 表示配置拒绝，`render error:` 表示渲染停止。
+第三阶段把以上包名和目录名替换为 `satellite_cuda_stage3_openeuler22sp3_aarch64_buildkit`，其余命令相同。`default` 不猜测 NVIDIA 的 `sm_XX`，由 CoreX 编译器选择默认目标；如供应商确认了专用编译参数，可放在 `default` 之后，例如 `./build_satellite.sh default <供应商nvcc参数>`。可用 `COREX_HOME`、`CUDA_NVCC`、`CUDA_HOST_CXX` 调整 SDK 与编译器路径。默认 `CUDA_CUDART=shared`，运行时从目标机 CoreX SDK 加载 CUDA Runtime，不把它复制到部署包。构建脚本要求 aarch64/glibc 2.34，检查 ELF 架构，实际运行 GPU kernel 探针、CPU/GPU 网格自检，成功后才生成标准运行包。失败可能留下 `build/`；检查原因并明确删除该目录后再试。
 
-当前内置 PNG 编码器支持输出标准 8-bit RGB PNG；构建期纹理转换器支持非交错 RGB8/RGBA8 PNG。其他纹理格式应先转换。SUD1 单条消息上限 8 MiB；程序在配置阶段拒绝可能超过上限的图像尺寸。UDP 图像分片丢失时不会重传，需通过链路带宽和接收端缓冲控制丢包。CUDA 三角形光栅化以内核并行执行，但 25 万面级网格的目标帧率和设备占用率必须在目标 GPU 上实测。
+构建成功后，在同一台 ARM64 主机解包对应的原生运行包，直接启动：
+
+```bash
+# 第二阶段；第三阶段改成 satellite_cuda_stage3_openeuler22sp3_aarch64
+cd dist
+sha256sum -c satellite_cuda_stage2_openeuler22sp3_aarch64.tar.gz.sha256
+tar -xzf satellite_cuda_stage2_openeuler22sp3_aarch64.tar.gz
+cd satellite_cuda_stage2_openeuler22sp3_aarch64
+sha256sum -c SHA256SUMS
+./run_satellite.sh --probe
+./run_satellite.sh 50000
+```
+
+运行包包含从目标 openEuler 系统收集的普通 C/C++ 运行库、动态加载器、库许可信息、标定、两个 OBJ/纹理与校验清单。**CoreX 专有 GPU 库和驱动留在目标机，不复制进包**；运行脚本从 `${COREX_HOME:-/usr/local/corex-4.1.3}` 查找它们。若 `--probe` 失败，不能宣称第二或第三阶段已完成。第三阶段日志为 `backend=cpu+gpu-heartbeat`；CPU 负责图像，GPU kernel 负责可观测的真实计算，外部 `ixsmi` 应能检测进程和活动。第二阶段日志为 `backend=cuda`，投影、光栅化、深度竞争及着色由 GPU 完成。
+
+## 完整星地启动顺序
+
+1. 星地网线连接并配置相互可达的 IPv4 地址，例如地面 `192.168.50.1/24`、卫星 `192.168.50.2/24`；两端允许双向 UDP 50000。停止旧卫星渲染器，避免端口冲突。
+2. 在卫星目标机运行所选阶段的 `./run_satellite.sh 50000`。程序先等待地面控制，不会自行发图。可用 `ss -lunp` 检查监听端口。
+3. 地面端继续使用原 YAML、模型 engine 和程序：`./standalone_udp/scripts/start_ground_app.sh "$CONFIG" 192.168.50.2 50000`。在 App 配置目标和运动参数，点击 **Configure and start satellite**；此时应看到 ACK、原始左图和真值。
+4. 需要跟踪结果时，地面端运行 `./standalone_udp/scripts/start_ground_tracker.sh "$CONFIG"`。App 再显示融合可视化、估计位姿和误差。整个 UDP 流程无需 ROS。
+5. 检查卫星日志 `configured ...`、`control ... status=0 ok`、`frame ... transmitted backend=...`，并以 `ixsmi` 或 `nvidia-smi` 观察实际 GPU 进程。停机时先在 App 点击停止，再终止星上进程。
+
+星上 50000 可以改为其他空闲 UDP 端口，但必须同步修改 App 启动命令的末尾参数。地面跟踪器的本地 50100/50101 端口、YAML、模型 engine 和星地 SUD1/SCT1 接口不变。用测试工具 `python3 standalone_udp/cuda_renderer/verify_udp.py <卫星IP> 50000 --frames 100 --require-contiguous` 可单独验收 ACK、双目 PNG、同帧真值及连续帧；执行时需暂停 App 对该卫星端口的控制。
+
+当前 PNG 编码器输出标准 RGB8 PNG，纹理准备器支持 RGB8/RGBA8 PNG 转 PPM；SUD1 单消息上限 8 MiB。目标帧率、GPU 利用率与星地链路丢包需在真实设备上测量。第三阶段的 GPU 活动不能作为 GPU 渲染性能证明。
