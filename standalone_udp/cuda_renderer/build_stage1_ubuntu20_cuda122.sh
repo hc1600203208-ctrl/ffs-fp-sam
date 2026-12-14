@@ -24,7 +24,7 @@ if [[ -e "$output" || -e "$output.tar.gz" ]]; then
 fi
 engine="${CONTAINER_CLI:-docker}"
 image="${STAGE1_CUDA_IMAGE:-nvidia/cuda:12.2.2-devel-ubuntu20.04}"
-mkdir -p "$output/bin" "$output/lib"
+mkdir -p "$output/bin" "$output/lib" "$output/licenses"
 python3 "$here/prepare_assets.py" --source "$assets" --output "$output/assets"
 
 "$engine" run --rm --platform linux/amd64 \
@@ -35,6 +35,8 @@ python3 "$here/prepare_assets.py" --source "$assets" --output "$output/assets"
     test "$ID" = ubuntu
     test "$VERSION_ID" = 20.04
     /usr/local/cuda/bin/nvcc --version | grep -q "release 12.2"
+    cp /usr/share/doc/cuda-cudart-dev-12-2/copyright \
+      /out/licenses/CUDA-cudart-dev-12-2.copyright
     /usr/local/cuda/bin/nvcc -std=c++14 -O2 -arch=sm_86 -cudart=static \
       -Xcompiler=-Wall,-Wextra,-pthread \
       -o /out/bin/satellite_renderer_cuda \

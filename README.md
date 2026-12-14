@@ -167,7 +167,7 @@ sha256sum -c SHA256SUMS
 ./run_satellite.sh 50000
 ```
 
-飞腾 D2000v 的 **openEuler 22.03 LTS SP3 aarch64** 卫星盒子使用单独的离线包。在可运行 Docker ARM64 模拟的联网 x86_64 构建机上执行下列命令；构建脚本使用官方 openEuler 22.03 LTS SP3 ARM64 镜像编译，并打包该镜像中的 ARM64 动态加载器和运行库：
+飞腾 D2000v 的 **openEuler 22.03 LTS SP3 aarch64** 卫星盒子使用单独的旧版 CPU 渲染离线包。在可运行 Docker ARM64 模拟的联网 x86_64 **构建机**上执行下列命令；构建脚本使用官方 openEuler 22.03 LTS SP3 ARM64 镜像编译，并打包该镜像中的 ARM64 动态加载器和运行库。镜像仅用于制作这个 CPU 包，目标卫星机直接运行解包后的程序；下文的三阶段 GPU/CoreX 包采用另一套原生目标机构建流程。
 
 ```bash
 CONFIG="$(pwd)/fp/src/foundationpose_cpp/config/foundationpose_stereo_tracker_multi_bluegold_example.yaml"
@@ -196,13 +196,87 @@ sha256sum -c SHA256SUMS
 
 启动 App 时跟踪器可以暂时不运行。卫星程序、App、跟踪器已在本机以及 Ubuntu 20.04 容器桥接网络上完成两目标联调；离线包在无开发库的 Ubuntu 20.04 基础镜像中启动成功。真实两台主机的网口、防火墙、带宽与帧率仍需按目标设备验证。`standalone_udp/README.md` 在本地提供更详细的部署步骤；根据本仓库的 Git 忽略规则，非根目录 Markdown 文档不会进入提交。
 
-### 可选的星上 CUDA 渲染实验版
+### 星上 CUDA 渲染版：三阶段部署包
 
-`standalone_udp/cuda_renderer/` 提供独立的 CUDA 双目渲染器，不替换上述已验证的 CPU 离线包。它沿用 SUD1/SCT1 UDP 接口和原 App，运行时仅依赖基础 C/C++ 库、Linux socket、CUDA Runtime 与目标机 GPU 驱动；纹理在打包时由 Python 标准库转为 PPM，星上运行时不需要 Python、Eigen、libpng、zlib、ROS 或 TensorRT。`cuda` 模式把投影、三角面光栅化、深度竞争和着色放在 GPU 上；`cpu-heartbeat` 模式由 CPU 实际渲染，并在 GPU 上持续运行真实计算 kernel，日志明确标明后备模式。
+`standalone_udp/cuda_renderer/` 是独立于上述 CPU 渲染器的 GPU 版本，继续使用同一 SUD1/SCT1 UDP 接口、地面 App 和跟踪器。`cuda` 模式由 GPU 完成投影、光栅化、深度竞争和着色；`cpu-heartbeat` 模式由 CPU 渲染双目图像，同时在 GPU 上执行真实计算 kernel。星上运行时只使用基础 C/C++ 运行库、Linux socket、CUDA Runtime 和 GPU 驱动，不需要 ROS、TensorRT、Eigen、libpng、zlib 或 Python。纹理在打包时转换为 PPM。
 
-按 `standalone_udp/cuda_renderer/DEPLOY_CUDA.txt` 在 Ubuntu 20.04 x86_64 + RTX 3060 + CUDA 12.2 上使用 `sm_86` 运行包。卫星 CASTOS 仅是 openEuler 的套壳，实际按 **openEuler 22.03 LTS SP3 ARM64 原生系统**构建和运行 CUDA 渲染程序，无需 Docker。目标机有天数智芯 MRC-V100-0x18、CoreX 驱动 4.1.3 和 CUDA 10.2；由于当前开发机没有目标 CoreX SDK/GPU，ARM64 的第二、三阶段以离线源码构建包交付，在目标机上用 CoreX `nvcc` 编译并通过 GPU 探针、自检后生成标准运行包。2026-12-14 当前开发主机以 RTX 5060 Ti、CUDA 12.8、`sm_120` 通过 GPU 探针、真实网格 GPU 出图、双目标动态 UDP 连续 100 帧及 CPU 保底模式 GPU 活动监测；指定的 RTX 3060 笔记本和智凯100仍待各自实机验证。照片所示 CUDA 10.2 目录下的 x86-64 stub 库不能作为 ARM64 运行库；x86_64 构建物也不能直接复制到 aarch64 目标机。
+| 阶段 | 目标环境 | 当前交付物 | 运行后端 |
+| --- | --- | --- | --- |
+| 1 | Ubuntu 20.04 x86_64、RTX 3060、CUDA 12.2 | 已编译运行包 `satellite_cuda_stage1_ubuntu20_x86_64.tar.gz` | GPU 渲染 |
+| 2 | 原生 openEuler 22.03 LTS SP3 aarch64、智凯100、CoreX 4.1.3/CUDA 10.2 | 离线构建包 `satellite_cuda_stage2_openeuler22sp3_aarch64_buildkit.tar.gz` | GPU 渲染 |
+| 3 | 同一 openEuler/智凯100 目标机 | 离线构建包 `satellite_cuda_stage3_openeuler22sp3_aarch64_buildkit.tar.gz` | CPU 渲染和 GPU 计算 |
 
-三个阶段的原生交付包由 `standalone_udp/cuda_renderer/make_three_stage_native_packages.py` 生成，路径及完整启动步骤见 `standalone_udp/cuda_renderer/DEPLOY_CUDA.txt`。第一阶段交付 Ubuntu 20.04/CUDA 12.2 的 RTX 3060 可执行包；第二阶段是 openEuler ARM64 的 CoreX GPU 渲染离线构建包；第三阶段是同一目标环境的 CPU 渲染加真实 GPU 计算离线构建包。后两个包在目标板上完成原生编译、GPU 探针及出图验收后，生成与旧卫星包相同组织结构的运行包。
+CASTOS 是目标 openEuler 系统的外层封装；第二、三阶段**直接在目标机原生编译和运行**，不使用 Docker 或模拟器。当前开发机没有 CoreX SDK 和智凯100 GPU，因此不能提前生成已验证的 ARM64/CoreX 二进制。第一阶段的 x86_64 `sm_86` 二进制曾在 Ubuntu 20.04/CUDA 12.2 构建环境中编译；编译不要求构建机有 RTX 3060，但仍须在 RTX 3060 上验收。当前开发机 RTX 5060 Ti 已通过该包的 GPU 探针、网格出图和 20 帧双目标 UDP 联调，不能代替 RTX 3060 或智凯100的实机结果。
+
+#### 生成三个交付包
+
+在仓库根目录执行。`SEED` 是之前编译的第一阶段输入，包含 `bin/`、`lib/`、`assets/` 及 CUDA 12.2 版权文本；`OUT` 应选一个新的目录。三条打包命令分别生成第一、第二、第三阶段，最后一条校验三个归档。第二、三阶段仅打包源码和资产，不在 x86_64 构建机编译 CoreX 程序。
+
+```bash
+SEED="$PWD/standalone_udp/cuda_renderer/dist/stage1_seed_ubuntu20_cuda122_sm86"
+OUT="$PWD/standalone_udp/cuda_renderer/dist/three_stage_native_$(date +%Y%m%d_%H%M%S)"
+PACKER=standalone_udp/cuda_renderer/make_three_stage_native_packages.py
+
+python3 "$PACKER" --stage stage1 --stage1-source "$SEED" \
+  --ubuntu-licenses standalone_udp/dist/satellite_udp_ubuntu20_x86_64/licenses \
+  --cuda-copyright "$SEED/licenses/CUDA-cudart-dev-12-2.copyright" --output "$OUT"
+python3 "$PACKER" --stage stage2 --assets-source "$SEED/assets" --output "$OUT"
+python3 "$PACKER" --stage stage3 --assets-source "$SEED/assets" --output "$OUT"
+(cd "$OUT" && sha256sum -c SHA256SUMS)
+```
+
+现成的三包位于 `standalone_udp/cuda_renderer/dist/three_stage_native_20261214/`。若要从源码重新编译第一阶段，在 x86_64 构建机上可使用前文生成的 CPU 离线包资产作为输入，指定一个尚不存在的新目录：
+
+```bash
+ASSETS="$PWD/standalone_udp/dist/satellite_udp_ubuntu20_x86_64/assets"
+NEW_SEED="$PWD/standalone_udp/cuda_renderer/dist/stage1_seed_rebuilt"
+./standalone_udp/cuda_renderer/build_stage1_ubuntu20_cuda122.sh "$ASSETS" "$NEW_SEED"
+```
+
+此脚本只把 Ubuntu 20.04/CUDA 12.2 容器用于**构建**，同时收集 CUDA 12.2 版权文本，实际部署不使用容器。编译后将上面打包命令的 `SEED` 改为 `NEW_SEED`。第二、三阶段的 `assets/` 可来自同一份标定和网格；更换物体、纹理或标定后应重新制作对应包。归档位于 Git 忽略的 `dist/`，需单独复制到目标机。
+
+#### 各阶段部署与使用
+
+第一阶段将 `satellite_cuda_stage1_ubuntu20_x86_64.tar.gz` 复制到 Ubuntu 20.04/RTX 3060 主机，解包进入同名目录后执行：
+
+```bash
+tar -xzf satellite_cuda_stage1_ubuntu20_x86_64.tar.gz
+cd satellite_cuda_stage1_ubuntu20_x86_64
+sha256sum -c SHA256SUMS
+./run_satellite.sh --probe
+./run_satellite.sh --self-test-gpu assets meshes/0/textured_mesh.obj /tmp/satellite_gpu.png
+./run_satellite.sh 50000
+```
+
+第二、三阶段分别将对应 `*_buildkit.tar.gz` 复制到智凯100的原生 openEuler 系统。下面以阶段 2 为例；阶段 3 将 `STAGE=stage2` 改为 `STAGE=stage3`，在另一目录执行同一流程。目标机须预装 CoreX SDK 和离线可用的编译工具：
+
+```bash
+STAGE=stage2
+KIT="satellite_cuda_${STAGE}_openeuler22sp3_aarch64_buildkit"
+tar -xzf "$KIT.tar.gz"
+cd "$KIT"
+sha256sum -c SHA256SUMS
+./build_satellite.sh default
+cd dist
+RUN="satellite_cuda_${STAGE}_openeuler22sp3_aarch64"
+sha256sum -c "$RUN.tar.gz.sha256"
+tar -xzf "$RUN.tar.gz"
+cd "$RUN"
+sha256sum -c SHA256SUMS
+./run_satellite.sh --probe
+./run_satellite.sh 50000
+```
+
+构建脚本检查 aarch64/glibc 2.34，运行 GPU kernel 探针与 CPU/GPU 网格自检，成功后才在构建包的 `dist/` 中生成**运行包**。运行包与旧卫星包一样包含 `bin/`、`lib/`、`assets/`、`licenses/`、启动脚本和校验清单；CoreX 专有库和驱动由目标机提供。阶段 3 日志标记 `backend=cpu+gpu-heartbeat`，其 GPU 活动不代表图像由 GPU 渲染。
+
+三阶段的卫星程序都监听启动时指定的 UDP 端口，不在二进制中固定 IP。星上程序启动后，地面端继续使用原来的 YAML、App 和跟踪器：
+
+```bash
+./standalone_udp/scripts/start_ground_app.sh "$CONFIG" 192.168.50.2 50000
+./standalone_udp/scripts/start_ground_tracker.sh "$CONFIG"
+```
+
+先在 App 中配置并启动卫星渲染，再按需启动跟踪器。`--probe` 和 `--self-test-gpu` 是部署检查，不启动 UDP 服务；日常启动只需 `./run_satellite.sh 50000`。更多端口、资产和验收说明见 `standalone_udp/cuda_renderer/DEPLOY_CUDA.txt`。
 
 ## 自适应滤波参数与行为
 
