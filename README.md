@@ -202,6 +202,8 @@ sha256sum -c SHA256SUMS
 
 按 `standalone_udp/cuda_renderer/DEPLOY_CUDA.txt` 在 Ubuntu 20.04 x86_64 + RTX 3060 + CUDA 12.2 上编译 `sm_86`。实际卫星宿主为 CASTOS 1.0.0/aarch64，装有天数智芯 MRC-V100-0x18、CoreX 驱动 4.1.3 和 CUDA 10.2；**CUDA 渲染程序须在其 openEuler 22.03 LTS SP3 ARM64 镜像内构建和运行**。源码目录提供离线源码/资产/构建镜像准备脚本，以及在目标宿主的 openEuler 容器中调用 CoreX `nvcc`、执行 GPU 探针和出图自检的封装脚本。2026-12-14 当前开发主机以 RTX 5060 Ti、CUDA 12.8、`sm_120` 通过 GPU 探针、真实网格 GPU 出图、双目标动态 UDP 连续 100 帧及 CPU 保底模式 GPU 活动监测；指定的 RTX 3060 笔记本和智凯100容器仍待各自实机验证。照片所示 CUDA 10.2 目录下的 x86-64 stub 库不能作为 ARM64 容器运行库；x86_64 构建物也不能直接复制到 aarch64 目标机。
 
+三个阶段的独立交付包由 `standalone_udp/cuda_renderer/make_three_stage_packages.sh` 生成，具体路径及星上、地面的完整启动步骤见 `standalone_udp/cuda_renderer/DEPLOY_CUDA.txt`。第一阶段交付 Ubuntu 20.04/CUDA 12.2 的 RTX 3060 可执行包；第二阶段是 openEuler ARM64 的 CoreX GPU 渲染离线构建包；第三阶段是同一目标环境的 CPU 渲染加真实 GPU 计算离线构建包。后两个包须在目标板的 openEuler 容器内完成编译、GPU 探针及出图验收，不能把构建材料误认为已验证的目标可执行文件。
+
 ## 自适应滤波参数与行为
 
 两个跟踪节点使用同一套 YAML 参数，默认值对齐 `run_demo_adaptive_filter.py` 的当前参数。`filter_fps` 为时间戳不可用时的回退帧率；正常运行时按相邻左图时间戳求 `dt`。`filter_q_pos/q_rot/q_vel/q_omega` 为 12 维状态预测噪声；`filter_sigma_pos_obs/sigma_rot_obs` 为观测标准差；`filter_sigma_pos_motion/sigma_rot_motion` 控制残差到质量分数的衰减；`filter_min_quality` 限制质量下界；`filter_gate_threshold` 是马氏距离平方门限；`filter_reject_cov_increase` 是拒绝观测时增加的协方差。`filter_enable_gating` 与 `filter_enable_adaptive_R` 可分别关闭门控和质量驱动的观测噪声调整。

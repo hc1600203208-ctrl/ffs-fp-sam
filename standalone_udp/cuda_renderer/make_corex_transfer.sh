@@ -34,7 +34,7 @@ cp "$repo/LICENSE" "$repo/NOTICE" "$source_root/"
 cp "$repo/standalone_udp/include/sct_protocol.hpp" "$source_root/standalone_udp/include/"
 cp "$repo/standalone_udp/app/udp_wire.py" "$repo/standalone_udp/app/sct_protocol.py" \
   "$source_root/standalone_udp/app/"
-for name in build.sh build_corex_openeuler_container.sh make_corex_transfer.sh \
+for name in build.sh build_corex_openeuler_container.sh run_corex_openeuler_container.sh make_corex_transfer.sh \
             run_satellite_cuda.sh prepare_assets.py satellite_renderer_cuda.cu \
             scene.hpp wire_png.hpp verify_udp.py DEPLOY_CUDA.txt; do
   cp "$here/$name" "$source_root/standalone_udp/cuda_renderer/"

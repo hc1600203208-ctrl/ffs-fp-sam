@@ -112,6 +112,47 @@ CPU 负责真实双目投影、光栅化与编码；独立线程持续在 GPU �
 
 ## 运行接口与限制
 
+### 三阶段新部署包与完整启动流程
+
+在仓库根目录，用同一份标定和 OBJ/纹理资产一次生成三个相互独立的包：
+
+```bash
+ASSETS="$PWD/standalone_udp/dist/satellite_udp_openeuler22sp3_aarch64/assets"
+./standalone_udp/cuda_renderer/make_three_stage_packages.sh "$ASSETS" \
+  "$PWD/standalone_udp/cuda_renderer/dist/three_stage_20261214"
+cd standalone_udp/cuda_renderer/dist/three_stage_20261214
+sha256sum -c SHA256SUMS
+```
+
+三个 tar.gz 的用途如下。`stage1_ubuntu20_cuda122_sm86.tar.gz` 包含在 Ubuntu 20.04/CUDA 12.2 容器编译的 x86_64 `sm_86` 可执行程序、资产和基础运行库；NVIDIA 驱动由 RTX 3060 笔记本提供。`stage2_corex_gpu.tar.gz` 与 `stage3_corex_cpu_gpu.tar.gz` 是分别选择 CUDA 实际渲染和 CPU 实际渲染加 GPU 计算的 **openEuler ARM64 离线构建包**。后两者包含 ARM64 openEuler 构建镜像、源码、标定和纹理网格，但当前构建机没有目标 CoreX SDK/GPU，不能预先生成经验证的目标可执行程序；目标宿主须提供 CoreX 4.1.3 驱动、SDK 和容器 GPU 访问。
+
+第一阶段，在 Ubuntu 20.04 x86_64 + RTX 3060 笔记本上解包并运行：
+
+```bash
+tar -xzf stage1_ubuntu20_cuda122_sm86.tar.gz
+cd stage1_ubuntu20_cuda122_sm86
+sha256sum -c SHA256SUMS
+./run_satellite_cuda.sh --probe
+./run_satellite_cuda.sh --self-test-gpu assets meshes/0/textured_mesh.obj /tmp/stage1_gpu.png
+./run_satellite_cuda.sh 50000 cuda
+```
+
+第一阶段的启动脚本使用包内 Ubuntu 20.04 基础运行库；目标机仍必须安装兼容 CUDA 12.2 的 NVIDIA 驱动。RTX 3060 的运行结果尚未在该笔记本上实测。
+
+第二阶段或第三阶段，在 CASTOS **宿主**上只做解包与启动 Docker；**实际构建和运行均在包内 openEuler 22.03 LTS SP3 ARM64 容器**：
+
+```bash
+tar -xzf stage2_corex_gpu.tar.gz   # 第三阶段改为 stage3_corex_cpu_gpu.tar.gz
+cd stage2_corex_gpu                # 第三阶段改为 stage3_corex_cpu_gpu
+sha256sum -c SHA256SUMS
+./stage_target.sh build default    # 导入 openEuler 镜像、编译、执行 GPU 探针和网格自检
+./stage_target.sh run 50000        # 后台类型由包内 MODE 决定
+```
+
+若供应商要求特定 GPU 架构或编译标志，可在 `build` 后传架构和附加 `nvcc` 参数。`default` 表示不指定 NVIDIA `sm_XX`，由 CoreX 编译器选择。`build` 成功后在 `work/output/` 生成该目标机的应用 tar.gz；`run` 再次校验并执行 GPU 探针。第二阶段日志应为 `backend=cuda`，第三阶段应为 `backend=cpu+gpu-heartbeat`。第三阶段仍必须通过真实 GPU 探针；若 CoreX 无法运行 kernel，此模式也不能满足 GPU 活动要求。`stage_target.sh` 首次验证采用 `--privileged --network host`；最终生产部署应根据 GPU 厂商说明收敛设备和库挂载。
+
+地面端流程不变：保持原有地面 YAML、模型 engine 和 App/跟踪器程序；在地面主机依次执行 `./standalone_udp/scripts/start_ground_app.sh "$CONFIG" <卫星IP> 50000`、在 App 配置并启动星上渲染，然后执行 `./standalone_udp/scripts/start_ground_tracker.sh "$CONFIG"`。星上端口变化时同步修改 App 最后一个参数。卫星程序监听所有本机 IPv4 地址，IP 由宿主网卡和 App 指定，没有写死。检查 ACK、左图、真值、跟踪结果，并用 `ixsmi`（CoreX）或 `nvidia-smi`（RTX 3060）观察 GPU。旧星上 CPU 渲染器与新程序不可同时占用 UDP 50000。
+
 ```text
 run_satellite_cuda.sh [udp_port=50000] [cuda|cpu-heartbeat]
 satellite_renderer_cuda --probe
