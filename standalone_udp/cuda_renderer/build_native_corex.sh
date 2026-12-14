@@ -60,10 +60,11 @@ if [[ -n "${CUDA_HOST_CXX:-}" ]]; then compiler_flags+=("-ccbin=$CUDA_HOST_CXX")
   "$root/source/standalone_udp/cuda_renderer/satellite_renderer_cuda.cu"
 readelf -h "$build/satellite_renderer_cuda" | grep -q 'Machine:.*AArch64'
 "$build/satellite_renderer_cuda" --probe
+first_mesh="$(head -n 1 "$root/assets/mesh_manifest.txt")"
 "$build/satellite_renderer_cuda" --self-test-cpu \
-  "$root/assets" meshes/0/textured_mesh.obj "$build/self_test_cpu.png"
+  "$root/assets" "$first_mesh" "$build/self_test_cpu.png"
 "$build/satellite_renderer_cuda" --self-test-gpu \
-  "$root/assets" meshes/0/textured_mesh.obj "$build/self_test_gpu.png"
+  "$root/assets" "$first_mesh" "$build/self_test_gpu.png"
 test -s "$build/self_test_cpu.png"
 test -s "$build/self_test_gpu.png"
 backend="$(cat "$root/MODE")"

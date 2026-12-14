@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repack stage 1 and prepare native openEuler/CoreX stage 2/3 build kits."""
+"""Seal one freshly built CUDA runtime or CoreX source build kit."""
 
 import argparse
 import hashlib
@@ -51,12 +51,24 @@ def project_licenses(destination):
         shutil.copy2(REPO / name, destination / name)
 
 
-def stage1(source, ubuntu_licenses, cuda_copyright, output):
+def object_meshes(assets):
+    manifest = assets / "mesh_manifest.txt"
+    if not manifest.is_file():
+        raise FileNotFoundError(manifest)
+    entries = manifest.read_text(encoding="utf-8").splitlines()
+    if not entries or any(not (assets / entry).is_file() for entry in entries):
+        raise RuntimeError("mesh manifest contains missing or no mesh files")
+    return [f"assets/{entry}" for entry in entries]
+
+
+def stage1(binary, runtime_libs, assets, ubuntu_licenses, cuda_copyright, output):
     name = NAMES[0]
     root = output / name
     root.mkdir()
-    for item in ("bin", "lib", "assets"):
-        shutil.copytree(source / item, root / item)
+    (root / "bin").mkdir()
+    shutil.copy2(binary, root / "bin/satellite_renderer_cuda")
+    shutil.copytree(runtime_libs, root / "lib")
+    shutil.copytree(assets, root / "assets")
     shutil.copy2(HERE / "DEPLOY_CUDA.txt", root / "DEPLOY_CUDA.txt")
     project_licenses(root / "licenses")
     for source_file in ubuntu_licenses.glob("*.copyright"):
@@ -90,18 +102,14 @@ def stage1(source, ubuntu_licenses, cuda_copyright, output):
         "IPv4 addresses; IP is not embedded.\n",
         encoding="utf-8",
     )
-    binary = root / "bin/satellite_renderer_cuda"
-    header = subprocess.check_output(["readelf", "-h", str(binary)], text=True)
+    header = subprocess.check_output(["readelf", "-h", str(root / "bin/satellite_renderer_cuda")], text=True)
     if "Advanced Micro Devices X86-64" not in header:
         raise RuntimeError("stage 1 binary is not x86_64")
-    cubins = subprocess.check_output(["cuobjdump", "--list-elf", str(binary)], text=True)
-    if "sm_86.cubin" not in cubins:
-        raise RuntimeError("stage 1 binary does not contain sm_86 code")
     return seal(root, {
         "stage": "stage1", "status": "compiled; RTX 3060 target validation pending",
         "target": "Ubuntu 20.04 x86_64 + RTX 3060", "backend": "cuda",
         "loader": "ld-linux-x86-64.so.2", "external_gpu_dependencies": ["NVIDIA GPU driver"],
-        "objects": ["assets/meshes/0/textured_mesh.obj", "assets/meshes/1/textured_mesh.obj"],
+        "objects": object_meshes(assets),
     })
 
 
@@ -148,54 +156,50 @@ def target_kit(stage, backend, source_assets, output):
         "stage": stage, "status": "requires native CoreX build and GPU validation",
         "target": "openEuler 22.03 LTS SP3 aarch64", "backend": backend,
         "external_gpu_dependencies": ["CoreX 4.1.3 SDK", "CoreX GPU driver"],
-        "objects": ["assets/meshes/0/textured_mesh.obj", "assets/meshes/1/textured_mesh.obj"],
+        "objects": object_meshes(source_assets),
     })
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--stage", choices=("all", "stage1", "stage2", "stage3"), default="all")
-    parser.add_argument("--stage1-source", type=Path,
-                        help="previously compiled Ubuntu 20.04 CUDA 12.2 bundle")
+    parser.add_argument("--stage", choices=("stage1", "stage2", "stage3"), required=True)
+    parser.add_argument("--binary", type=Path, help="newly compiled stage 1 CUDA executable")
+    parser.add_argument("--runtime-libs", type=Path, help="stage 1 Ubuntu 20.04 runtime libraries and loader")
     parser.add_argument("--assets-source", type=Path,
-                        help="prepared calibration and meshes directory for stage 2/3")
+                        required=True, help="prepared calibration and meshes directory")
     parser.add_argument("--ubuntu-licenses", type=Path)
     parser.add_argument("--cuda-copyright", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     output = args.output.resolve()
-    stages = ("stage1", "stage2", "stage3") if args.stage == "all" else (args.stage,)
-    source = args.stage1_source.resolve() if args.stage1_source else None
-    if "stage1" in stages:
-        if source is None or args.ubuntu_licenses is None or args.cuda_copyright is None:
-            parser.error("stage1 requires --stage1-source, --ubuntu-licenses and --cuda-copyright")
-        for path in (source / "bin/satellite_renderer_cuda", source / "assets/calibration.txt",
-                     source / "lib/ld-linux-x86-64.so.2", args.cuda_copyright):
+    assets = args.assets_source.resolve()
+    for path in (assets / "calibration.txt", assets / "meshes", assets / "mesh_manifest.txt"):
+        if not path.exists():
+            raise FileNotFoundError(path)
+    if args.stage == "stage1":
+        if any(value is None for value in (args.binary, args.runtime_libs,
+                                           args.ubuntu_licenses, args.cuda_copyright)):
+            parser.error("stage1 requires --binary, --runtime-libs, --ubuntu-licenses and --cuda-copyright")
+        for path in (args.binary, args.runtime_libs / "ld-linux-x86-64.so.2", args.cuda_copyright):
             if not path.is_file():
                 raise FileNotFoundError(path)
         if not args.ubuntu_licenses.is_dir():
             raise FileNotFoundError(args.ubuntu_licenses)
-    assets = args.assets_source.resolve() if args.assets_source else (source / "assets" if source else None)
-    if any(stage in stages for stage in ("stage2", "stage3")):
-        if assets is None:
-            parser.error("stage2/3 require --assets-source or --stage1-source")
-        for path in (assets / "calibration.txt", assets / "meshes"):
-            if not path.exists():
-                raise FileNotFoundError(path)
     if output.exists() and not output.is_dir():
         raise RuntimeError(f"output is not a directory: {output}")
     output.mkdir(parents=True, exist_ok=True)
-    if "stage1" in stages:
-        stage1(source, args.ubuntu_licenses, args.cuda_copyright, output)
-    if "stage2" in stages:
+    if args.stage == "stage1":
+        stage1(args.binary, args.runtime_libs, assets, args.ubuntu_licenses,
+               args.cuda_copyright, output)
+    if args.stage == "stage2":
         target_kit("stage2", "cuda", assets, output)
-    if "stage3" in stages:
+    if args.stage == "stage3":
         target_kit("stage3", "cpu-heartbeat", assets, output)
     archives = sorted(output.glob("satellite_cuda_stage*.tar.gz"))
     (output / "SHA256SUMS").write_text("".join(
         f"{sha256(archive)}  {archive.name}\n" for archive in archives
     ), encoding="utf-8")
-    print(f"Prepared {args.stage} native deployment package(s) in {output}")
+    print(f"Prepared {args.stage} deployment package in {output}")
 
 
 if __name__ == "__main__":

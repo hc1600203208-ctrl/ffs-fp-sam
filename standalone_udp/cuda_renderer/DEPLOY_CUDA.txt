@@ -12,33 +12,23 @@
 
 CASTOS 是目标机的系统套壳，以实际兼容的 **openEuler 22.03 LTS SP3 ARM64 用户空间**为准。目标机上直接运行，无 Docker、容器镜像或 QEMU。目标照片只确认了 CoreX 驱动 4.1.3、CUDA 10.2 与 `/usr/local/corex-4.1.3/bin/nvcc`；没有确认编译架构。本机为 x86_64、RTX 5060 Ti、CUDA 12.8，没有 CoreX SDK，无法代替智凯100编译或验收第二、三阶段的可执行文件。不能把 x86_64 二进制改名当作 ARM64 包。
 
-三个现成交付归档位于 `standalone_udp/cuda_renderer/dist/three_stage_native_20261214/`。每个目录都包含 `assets/`、`licenses/`、`DEPLOY.txt`、`MANIFEST.json` 和 `SHA256SUMS`。第一阶段运行包以及第二、三阶段在目标机完成构建后产生的运行包，还包含 `bin/`、`lib/` 和 `run_satellite.sh`。第二、三阶段当前交付的是 **buildkit**：增加 `source/`、`build_satellite.sh`、`finalize_native_cuda_bundle.py` 与 `MODE`，不含未经验证的假可执行文件。构建完成后，脚本在包内 `dist/` 生成上述标准运行包及其 tar.gz。
+三个交付归档位于构建命令指定的 `OUT` 目录；后续构建请使用新输出目录。每个目录都包含 `assets/`、`licenses/`、`DEPLOY.txt`、`MANIFEST.json` 和 `SHA256SUMS`。第一阶段运行包以及第二、三阶段在目标机完成构建后产生的运行包，还包含 `bin/`、`lib/` 和 `run_satellite.sh`。第二、三阶段当前交付的是 **buildkit**：增加 `source/`、`build_satellite.sh`、`finalize_native_cuda_bundle.py` 与 `MODE`，不含未经验证的假可执行文件。构建完成后，脚本在包内 `dist/` 生成上述标准运行包及其 tar.gz。
 
-## 重新制作本机交付包
+## 一条脚本生成一个交付包
 
-第一阶段的 Ubuntu 20.04/CUDA 12.2 `sm_86` 二进制先前已经在 CUDA 12.2 构建环境中编译；该构建环境仅用于制作文件，部署与运行完全原生。先前的编译输出已保留在 `dist/stage1_seed_ubuntu20_cuda122_sm86/`，只含构建输入需要的 `bin/`、`lib/`、`assets/` 与版权文本。若从头编译，可用 `build_stage1_ubuntu20_cuda122.sh <已有assets目录> <新的SEED目录>`；脚本用 CUDA 12.2 容器**构建**并收集版权文本，不在目标机使用容器。分别生成三包的命令在仓库根目录执行；输出目录须是新目录：
-
-```bash
-ASSETS="$PWD/standalone_udp/dist/satellite_udp_ubuntu20_x86_64/assets"
-NEW_SEED="$PWD/standalone_udp/cuda_renderer/dist/stage1_seed_rebuilt"
-./standalone_udp/cuda_renderer/build_stage1_ubuntu20_cuda122.sh "$ASSETS" "$NEW_SEED"
-```
-
-上面的重编命令仅在需要替换第一阶段现成 SEED 时运行；编译成功后将下方 `SEED` 改为 `NEW_SEED`。三包打包命令为：
+三个脚本都直接读取跟踪器 YAML 中的 `caminfo_path` 和有序的 `tracked_mesh_paths`，复制标定与网格并转换纹理。构建机需要 Python 3 与 PyYAML；运行三个脚本无需任何预编译输入目录。下面在仓库根目录执行；两个参数都可省略，分别默认使用 bluegold 示例 YAML 和新建的带时间戳输出目录：
 
 ```bash
-SEED="$PWD/standalone_udp/cuda_renderer/dist/stage1_seed_ubuntu20_cuda122_sm86"
-OUT="$PWD/standalone_udp/cuda_renderer/dist/three_stage_native_$(date +%Y%m%d_%H%M%S)"
-PACKER=standalone_udp/cuda_renderer/make_three_stage_native_packages.py
-python3 "$PACKER" --stage stage1 --stage1-source "$SEED" \
-  --ubuntu-licenses standalone_udp/dist/satellite_udp_ubuntu20_x86_64/licenses \
-  --cuda-copyright "$SEED/licenses/CUDA-cudart-dev-12-2.copyright" --output "$OUT"
-python3 "$PACKER" --stage stage2 --assets-source "$SEED/assets" --output "$OUT"
-python3 "$PACKER" --stage stage3 --assets-source "$SEED/assets" --output "$OUT"
+cd '/home/hc/weizi/ffs+fp+sam'
+CONFIG="$PWD/fp/src/foundationpose_cpp/config/foundationpose_stereo_tracker_multi_bluegold_example.yaml"
+OUT="$PWD/standalone_udp/cuda_renderer/dist/direct_build_$(date +%Y%m%d_%H%M%S)"
+./standalone_udp/cuda_renderer/build_satellite_cuda_stage1_ubuntu20.sh "$CONFIG" "$OUT"
+./standalone_udp/cuda_renderer/build_satellite_cuda_stage2_openeuler.sh "$CONFIG" "$OUT"
+./standalone_udp/cuda_renderer/build_satellite_cuda_stage3_openeuler.sh "$CONFIG" "$OUT"
 (cd "$OUT" && sha256sum -c SHA256SUMS)
 ```
 
-CUDA 12.2 的版权文本取自构建环境的 `cuda-cudart-dev-12-2` 包；若在新机器上重新制作，须先从合法安装的 CUDA 12.2 包提供同一文件。资产已在构建机转换为 PPM，目标机运行时不需要 PNG/PPM 转换工具。改变目标网格、纹理或标定时，需从新的资产重新生成对应包。
+阶段 1 脚本在 x86_64 构建机调用 `nvidia/cuda:12.2.2-devel-ubuntu20.04` Docker 镜像，以 `sm_86` 重新编译当前源码；从镜像收集普通运行库、动态加载器和 CUDA/Ubuntu 版权文本，再直接打成运行包。目标机无需 Docker。阶段 2/3 脚本不调用 Docker，直接打包源码和资产为各自离线 buildkit；目标机依照下一节进行 CoreX 原生编译。资产在构建机转成 PPM，目标机运行时不需要纹理转换工具。更改目标网格、纹理或标定后，应使用对应 YAML 重新生成三个包。
 
 ## 阶段 1：RTX 3060 原生运行
 

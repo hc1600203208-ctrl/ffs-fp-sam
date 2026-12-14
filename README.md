@@ -210,30 +210,19 @@ CASTOS 是目标 openEuler 系统的外层封装；第二、三阶段**直接在
 
 #### 生成三个交付包
 
-在仓库根目录执行。`SEED` 是之前编译的第一阶段输入，包含 `bin/`、`lib/`、`assets/` 及 CUDA 12.2 版权文本；`OUT` 应选一个新的目录。三条打包命令分别生成第一、第二、第三阶段，最后一条校验三个归档。第二、三阶段仅打包源码和资产，不在 x86_64 构建机编译 CoreX 程序。
+在仓库根目录运行三个独立脚本。第一个参数指定地面跟踪器 YAML，第二个参数指定共同输出目录；不传参数时使用仓库中的 bluegold 示例 YAML，并为每次调用创建新目录。构建机需有 Python 3 和 PyYAML；脚本直接从 YAML 提取标定与有序物体网格，**不读取任何 seed 或旧 CPU 部署包**。
 
 ```bash
-SEED="$PWD/standalone_udp/cuda_renderer/dist/stage1_seed_ubuntu20_cuda122_sm86"
-OUT="$PWD/standalone_udp/cuda_renderer/dist/three_stage_native_$(date +%Y%m%d_%H%M%S)"
-PACKER=standalone_udp/cuda_renderer/make_three_stage_native_packages.py
-
-python3 "$PACKER" --stage stage1 --stage1-source "$SEED" \
-  --ubuntu-licenses standalone_udp/dist/satellite_udp_ubuntu20_x86_64/licenses \
-  --cuda-copyright "$SEED/licenses/CUDA-cudart-dev-12-2.copyright" --output "$OUT"
-python3 "$PACKER" --stage stage2 --assets-source "$SEED/assets" --output "$OUT"
-python3 "$PACKER" --stage stage3 --assets-source "$SEED/assets" --output "$OUT"
+cd '/home/hc/weizi/ffs+fp+sam'
+CONFIG="$PWD/fp/src/foundationpose_cpp/config/foundationpose_stereo_tracker_multi_bluegold_example.yaml"
+OUT="$PWD/standalone_udp/cuda_renderer/dist/direct_build_$(date +%Y%m%d_%H%M%S)"
+./standalone_udp/cuda_renderer/build_satellite_cuda_stage1_ubuntu20.sh "$CONFIG" "$OUT"
+./standalone_udp/cuda_renderer/build_satellite_cuda_stage2_openeuler.sh "$CONFIG" "$OUT"
+./standalone_udp/cuda_renderer/build_satellite_cuda_stage3_openeuler.sh "$CONFIG" "$OUT"
 (cd "$OUT" && sha256sum -c SHA256SUMS)
 ```
 
-现成的三包位于 `standalone_udp/cuda_renderer/dist/three_stage_native_20261214/`。若要从源码重新编译第一阶段，在 x86_64 构建机上可使用前文生成的 CPU 离线包资产作为输入，指定一个尚不存在的新目录：
-
-```bash
-ASSETS="$PWD/standalone_udp/dist/satellite_udp_ubuntu20_x86_64/assets"
-NEW_SEED="$PWD/standalone_udp/cuda_renderer/dist/stage1_seed_rebuilt"
-./standalone_udp/cuda_renderer/build_stage1_ubuntu20_cuda122.sh "$ASSETS" "$NEW_SEED"
-```
-
-此脚本只把 Ubuntu 20.04/CUDA 12.2 容器用于**构建**，同时收集 CUDA 12.2 版权文本，实际部署不使用容器。编译后将上面打包命令的 `SEED` 改为 `NEW_SEED`。第二、三阶段的 `assets/` 可来自同一份标定和网格；更换物体、纹理或标定后应重新制作对应包。归档位于 Git 忽略的 `dist/`，需单独复制到目标机。
+阶段 1 使用本机 `nvidia/cuda:12.2.2-devel-ubuntu20.04` Docker 镜像**仅用于构建**，每次从当前 CUDA 源码编译 `sm_86` 程序，并收集 Ubuntu 20.04 运行库与许可证，直接生成运行包。阶段 2/3 无需 Docker，在构建机打包源码和资产，交付离线 buildkit；智凯100可执行文件仍须在目标 openEuler 系统上以 CoreX SDK 原生编译。三份归档位于 Git 忽略的 `dist/`，需单独复制到目标机。更换物体、纹理或标定后应使用对应 YAML 重新运行三个脚本。
 
 #### 各阶段部署与使用
 
